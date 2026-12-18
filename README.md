@@ -5,9 +5,10 @@
 # 모두고 (ModuGo) — Android 전용 오픈소스 앱
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.2.0--alpha-blue" alt="버전 v0.2.0-alpha" />
+  <img src="https://img.shields.io/badge/version-v0.2.1--alpha-blue" alt="버전 v0.2.1-alpha" />
   <img src="https://img.shields.io/badge/platform-Android-green" alt="Android 전용" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-orange" alt="GPL-3.0 라이선스" />
+  <img src="https://img.shields.io/badge/Privacy-On--Device_AI-2ea44f" alt="On-Device AI" />
 </p>
 
 **모두고(ModuGo)**는 고령층 및 시각장애인 사용자가 한 번의 음성 호출(**"모두야 가자!"**)만으로 **SKT 에이닷올, KT 이음큐브, 카카오 톡톡박사**를 쉽고 빠르게 이용할 수 있도록 돕는 **안드로이드(Android) 전용** 오픈소스 AI 음성 라우팅 앱입니다.
@@ -61,6 +62,15 @@
   - 설치 시 *"출처를 알 수 없는 앱 설치"* 허용 안내가 나올 수 있습니다.
   - 새 버전이 올라오면 최신 APK를 받아 덮어쓰기 설치해 주세요.
 
+### 🎂 모두의 생일 (APK Release 계획)
+
+| 버전 | 예정일 | 배포 형태 | 주요 계획 |
+| :--- | :--- | :--- | :--- |
+| **`v0.3.0-alpha`** | **2026.12.25** | APK (GitHub Releases) | 최소한의 기본 기능 안정화 후 배포 |
+
+- **배포 기준:** 최소한의 기본 기능 안정화 작업을 마친 뒤 APK 파일을 배포합니다.
+- **수동 설치 안내:** **개발자 옵션(개발자 기능) 활성화**, **출처를 알 수 없는 앱 설치 허용**, 접근성 권한 설정 등 상세한 수동 설치 방법은 배포 시점에 **Releases 페이지**에 함께 게시될 예정입니다.
+
 ---
 
 ## 🎯 프로젝트 목적 및 접근 방향
@@ -106,13 +116,13 @@
 
 ```text
 ModuGo
-└── v0.2.0-alpha (개발 초기 버전)
+└── v0.2.1-alpha (개발 초기 버전)
     └── Android 16
         └── 갤럭시 폴드 8
             └── 테스트 범위: 최소한의 핵심 기능만 테스트됨
 ```
 
-> **참고:** 현재 개발 초기(`v0.2.0-alpha`) 단계로 **최소한의 핵심 기능만 테스트**된 상태입니다.
+> **참고:** 현재 개발 초기(`v0.2.1-alpha`) 단계로 **최소한의 핵심 기능만 테스트**된 상태입니다.
 
 ---
 
