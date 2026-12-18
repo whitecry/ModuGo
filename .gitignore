@@ -1,18 +1,27 @@
+# Android & Gradle build files
 *.iml
 .gradle
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
 /build
 /captures
 .externalNativeBuild
 .cxx
+
+# Local configuration (SDK path, API keys, etc.)
+/local.properties
 local.properties
 
+# Android Studio / IntelliJ IDE files
+.idea/
+
+# Kotlin compiler logs & temporary logs
 .kotlin/
+*.log
+
+# OS generated files
+.DS_Store
+
+# Personal / backup docs
 README-20261219.md
+
+# Icon dummy
+modugo.jpg
