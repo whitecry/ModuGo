@@ -5,17 +5,13 @@
  * 사용자 발화(STT) → 온디바이스 AI 정제([NanoRefineActivity]) → 의도 라우팅([IntentRouter]) →
  * 자동 입력/전송([ModuGoSendAccessibilityService] / [ModuGoImeService])의
  * 전체 음성 파이프라인을 오케스트레이션하는 핵심 포그라운드 서비스입니다.
- *
- * [포함 UI 컴포넌트]
- * 1. 플로팅 배지 (`badgeContainer`): 상태별 색상/문구 변경 및 키보드 표시 시 우측 상단 자동 이동
- * 2. 확장 패널 (`expandedPanel`): 실시간 음성 파형([VoiceWaveformView]), 엔진 배지, 인식 결과 텍스트 표시
- * 3. 피드백 수집 (`/`): 타깃 앱 위임 상태에서 긍정 카운트 또는 음성 불편 사항 로컬 저장([FeedbackStore])
  */
 package kr.ai.ngg.modugo
 
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -60,11 +56,13 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
     private lateinit var btnThumbDown: TextView
     private lateinit var badgeParams: WindowManager.LayoutParams
 
-    // ── 중앙 확장 패널(STT/파형 안내) 오버레이 뷰 ──
+    // ── 중앙 확장 패널(STT/파형 안내 + 4x2 퀵 버튼) 오버레이 뷰 ──
     private lateinit var expandedPanel: LinearLayout
     private lateinit var waveformView: VoiceWaveformView
     private lateinit var statusTextView: TextView
     private lateinit var engineBadgeText: TextView
+    private lateinit var quickGridContainer: LinearLayout
+    private val quickChipViews = mutableMapOf<String, TextView>()
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
@@ -76,6 +74,9 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
     /** 현재 세션이 음성 피드백 수집 모드인지 여부 */
     private var isFeedbackListening = false
 
+    /** 퀵 버튼 클릭 또는 키워드 매칭으로 즉시 실행이 트리거되었는지 여부 */
+    private var isQuickCommandTriggered = false
+
     /** 비동기 STT/TTS 콜백 역전 및 중복 처리를 방지하기 위한 단조 증가 세션 ID */
     private var activeSessionId = 0
 
@@ -86,10 +87,67 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
     private var lastRouteOperator: String = "KT"
     private var lastRefinedText: String = ""
 
+    /** 음성 인식창 4x2 퀵 버튼 항목 정의 */
+    private data class QuickChipItem(
+        val key: String,
+        val label: String,
+        val prompt: String,
+        val keywords: Regex
+    )
+
+    private val quickChipItems = listOf(
+        QuickChipItem("phone", "📞\n전화", "전화 대신 걸어줘", Regex("전화")),
+        QuickChipItem("ktx", "🚄\nKTX", "KTX 예매해줘", Regex("KTX|ktx|기차|케이티엑스")),
+        QuickChipItem("restaurant", "🍽️\n식당", "식당 예약해줘", Regex("식당|밥")),
+        QuickChipItem("cert", "📄\n증명서", "주민등록등본 발급해줘", Regex("증명서|등본|초본")),
+        QuickChipItem("estate", "🏠\n부동산", "부동산 매물 찾아줘", Regex("부동산|아파트|매물")),
+        QuickChipItem("shopping", "👕\n쇼핑", "의류 쇼핑 검색해줘", Regex("쇼핑|옷|의류")),
+        QuickChipItem("hospital", "🏥\n병원", "병원 예약해줘", Regex("병원|진료")),
+        QuickChipItem("feedback", "💬\n피드백", "__FEEDBACK__", Regex("피드백|의견|불편"))
+    )
+
     companion object {
         private const val TAG = "ModuGoWake"
         private const val CHANNEL_ID = "modugo_voice_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val KAKAO_TOKTOK_ROOM_TITLE = "모두의 AI 톡톡박사"
+
+        /** 명시적 완전 종료 인텐트 액션 */
+        const val ACTION_STOP_SERVICE = "kr.ai.ngg.modugo.action.STOP_SERVICE"
+
+        /** 에이닷올 내 KTX 메뉴 자동 클릭용 키워드 */
+        private val ADOT_TRAIN_MENU_KEYWORDS = listOf("기차 예매 (BETA)", "기차 예매", "KTX")
+
+        /** 현재 플로팅 배지(음성 도우미) 서비스가 살아 있는지 여부 */
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        /** 서비스 실행/종료 상태가 바뀔 때 UI(MainActivity 등)에 알리는 콜백 */
+        var onRunningStateChanged: ((Boolean) -> Unit)? = null
+
+        /** 완전 종료 완료 후 호출될 콜백 */
+        var onShutdownComplete: (() -> Unit)? = null
+
+        /** 현재 실행 중인 서비스 인스턴스 (같은 프로세스 내 직접 종료 요청용) */
+        @Volatile
+        private var currentInstance: VoiceWakeOverlayService? = null
+
+        /**
+         * MainActivity에서 직접 종료를 요청할 때 호출합니다.
+         * 서비스가 살아 있으면 리소스 정리 후 콜백을 호출하고,
+         * 이미 죽어 있으면 즉시 콜백을 호출합니다.
+         */
+        fun requestShutdown(onComplete: () -> Unit) {
+            val service = currentInstance
+            if (service == null || !isRunning) {
+                isRunning = false
+                onComplete()
+                return
+            }
+            onShutdownComplete = onComplete
+            service.performFullShutdown()
+        }
 
         /** Debug 빌드에서만 로그를 출력하기 위한 헬퍼 */
         private fun logDebug(msg: String) {
@@ -109,8 +167,12 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
 
     override fun onCreate() {
         super.onCreate()
+        currentInstance = this
+        isRunning = true
+        mainHandler.post { onRunningStateChanged?.invoke(true) }
+
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        tts = TextToSpeech(this, this)
+        tts = TextToSpeech(this@VoiceWakeOverlayService, this@VoiceWakeOverlayService)
 
         createNotificationChannel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -130,19 +192,35 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
 
         // IME 키보드 등에서 음성 재호출 요청 시 액티브 STT 시작
         ModuGoStateManager.onRequestVoiceIntervention = {
-            mainHandler.post { startActiveCommandListening() }
+            mainHandler.post {
+                if (isRunning) startActiveCommandListening()
+            }
         }
 
         // 키보드 표시/숨김 시 배지 위치(하단↔상단) 자동 이동
         ModuGoStateManager.onImeVisibilityChanged = {
-            mainHandler.post { updateBadgeAppearance() }
+            mainHandler.post {
+                if (isRunning) updateBadgeAppearance()
+            }
         }
 
         // 초기 서비스 안정화 후 패시브 호출어 대기 시작
-        mainHandler.postDelayed({ startPassiveWakeListening() }, 800L)
+        mainHandler.postDelayed({
+            if (isRunning) startPassiveWakeListening()
+        }, 800L)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_SERVICE) {
+            logDebug("ACTION_STOP_SERVICE 수신 -> 즉시 완전 종료")
+            performFullShutdown()
+            return START_NOT_STICKY
+        }
+        return START_NOT_STICKY
     }
 
     override fun onInit(status: Int) {
+        if (!isRunning) return
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale.KOREAN
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -150,6 +228,10 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
 
                 override fun onDone(utteranceId: String?) {
                     mainHandler.post {
+                        if (!isRunning) {
+                            onTtsDoneAction = null
+                            return@post
+                        }
                         onTtsDoneAction?.invoke()
                         onTtsDoneAction = null
                     }
@@ -158,6 +240,10 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     mainHandler.post {
+                        if (!isRunning) {
+                            onTtsDoneAction = null
+                            return@post
+                        }
                         onTtsDoneAction?.invoke()
                         onTtsDoneAction = null
                     }
@@ -178,17 +264,57 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    /** 큰 글씨 커스텀 RemoteViews 레이아웃(`notification_modugo.xml`)을 적용한 상시 알림 생성 */
+    /** 큰 글씨 커스텀 RemoteViews 레이아웃(`notification_modugo.xml`)을 적용한 상시 알림 생성 (터치 시 MainActivity 실행) */
     private fun buildNotification(): Notification {
         val customView = android.widget.RemoteViews(packageName, R.layout.notification_modugo)
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val openMainIntent = Intent(this@VoiceWakeOverlayService, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+        val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            this@VoiceWakeOverlayService,
+            0,
+            openMainIntent,
+            pendingFlags
+        )
+
+        return NotificationCompat.Builder(this@VoiceWakeOverlayService, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .setCustomContentView(customView)
             .setCustomBigContentView(customView)
+            .setContentIntent(contentPendingIntent)
             .setOngoing(true)
             .build()
+    }
+
+    /** [MainActivity]를 최상단 단일 인스턴스로 호출합니다. */
+    private fun openMainActivity() {
+        val intent = Intent(this@VoiceWakeOverlayService, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(
+                this@VoiceWakeOverlayService,
+                "모두고 화면을 열 수 없습니다.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     /** 플로팅 배지와 중앙 확장 패널 오버레이 뷰를 생성하고 WindowManager에 부착합니다. */
@@ -200,8 +326,8 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. 플로팅 배지 (평상시: 모두야 가자 / 대화 중: 대화 중 | | )
-        badgeContainer = LinearLayout(this).apply {
+        // 1. 플로팅 배지 (평상시: 🟢 모두야 가자 / 대화 중: 🔵 대화 중 | 👍 | 👎)
+        badgeContainer = LinearLayout(this@VoiceWakeOverlayService).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(12.dp(), 8.dp(), 12.dp(), 8.dp())
@@ -222,10 +348,13 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                         startActiveCommandListening()
                     }
                 }
-                // 길게 누르면 대기 상태로 강제 리셋
                 setOnLongClickListener {
-                    ModuGoStateManager.resetToIdle()
-                    updateBadgeAppearance()
+                    if (ModuGoStateManager.currentState == AgentState.IDLE_WAKE_LISTENING) {
+                        openMainActivity()
+                    } else {
+                        ModuGoStateManager.resetToIdle()
+                        updateBadgeAppearance()
+                    }
                     true
                 }
             }
@@ -238,7 +367,11 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                 setPadding(10.dp(), 2.dp(), 6.dp(), 2.dp())
                 setOnClickListener {
                     FeedbackStore.recordPositive(this@VoiceWakeOverlayService)
-                    Toast.makeText(context, "좋아요! 의견을 반영하겠습니다.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this@VoiceWakeOverlayService,
+                        "좋아요! 의견을 반영하겠습니다.",
+                        Toast.LENGTH_SHORT
+                    ).show()
                     ModuGoStateManager.resetToIdle()
                     updateBadgeAppearance()
                 }
@@ -271,11 +404,11 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
 
         windowManager.addView(badgeContainer, badgeParams)
 
-        // 2. STT 변환 및 정제 결과 안내 패널 (모두고 브랜드 아이콘 + 실시간 파형 포함)
-        expandedPanel = LinearLayout(this).apply {
+        // 2. STT 변환 및 정제 결과 안내 패널 (모두고 브랜드 아이콘 + 실시간 파형 + 4x2 퀵 버튼 포함)
+        expandedPanel = LinearLayout(this@VoiceWakeOverlayService).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(24.dp(), 18.dp(), 24.dp(), 20.dp())
+            setPadding(20.dp(), 18.dp(), 20.dp(), 18.dp())
             visibility = View.GONE
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#EB1A1A1A"))
@@ -316,8 +449,55 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                 textSize = 20f
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
+                setPadding(0, 0, 0, 12.dp())
             }
             addView(statusTextView)
+
+            // 4열 x 2행 퀵 버튼 그리드 (아이콘 + 1단어)
+            quickGridContainer = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+
+            quickChipItems.chunked(4).forEach { rowItems ->
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = 8.dp() }
+                }
+                rowItems.forEachIndexed { idx, item ->
+                    val chip = TextView(context).apply {
+                        text = item.label
+                        textSize = 13f
+                        setTextColor(Color.WHITE)
+                        gravity = Gravity.CENTER
+                        setPadding(4.dp(), 10.dp(), 4.dp(), 10.dp())
+                        background = createChipBackground(
+                            isPressed = false,
+                            isFeedback = item.key == "feedback"
+                        )
+                        layoutParams = LinearLayout.LayoutParams(
+                            0,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            1f
+                        ).apply {
+                            if (idx < 3) marginEnd = 6.dp()
+                        }
+                        setOnClickListener {
+                            triggerQuickChip(item)
+                        }
+                    }
+                    quickChipViews[item.key] = chip
+                    row.addView(chip)
+                }
+                quickGridContainer.addView(row)
+            }
+            addView(quickGridContainer)
         }
 
         val panelParams = WindowManager.LayoutParams(
@@ -335,8 +515,140 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         windowManager.addView(expandedPanel, panelParams)
     }
 
+    /** 퀵 버튼 상태(기본/눌림/피드백)에 따른 배경 드로어블 생성 */
+    private fun createChipBackground(isPressed: Boolean, isFeedback: Boolean): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 14.dp().toFloat()
+            when {
+                isPressed -> {
+                    setColor(Color.parseColor("#1976D2"))
+                    setStroke(2.dp(), Color.parseColor("#90CAF9"))
+                }
+                isFeedback -> {
+                    setColor(Color.parseColor("#37474F"))
+                    setStroke(1.dp(), Color.parseColor("#78909C"))
+                }
+                else -> {
+                    setColor(Color.parseColor("#2A2A2A"))
+                    setStroke(1.dp(), Color.parseColor("#546E7A"))
+                }
+            }
+        }
+    }
+
+    /** 모든 퀵 버튼의 크기와 배경 스타일을 기본 상태로 초기화합니다. */
+    private fun resetQuickChipStyles() {
+        quickChipItems.forEach { item ->
+            quickChipViews[item.key]?.apply {
+                scaleX = 1f
+                scaleY = 1f
+                background = createChipBackground(
+                    isPressed = false,
+                    isFeedback = item.key == "feedback"
+                )
+            }
+        }
+    }
+
+    /** 퀵 버튼 터치 또는 음성 키워드 감지 시 눌림 애니메이션(0.35초) 및 TTS 안내 후 즉시 실행합니다. */
+    private fun triggerQuickChip(item: QuickChipItem) {
+        if (!isRunning || isQuickCommandTriggered) return
+        isQuickCommandTriggered = true
+        activeSessionId++
+        destroyRecognizer()
+
+        val chip = quickChipViews[item.key]
+        chip?.apply {
+            background = createChipBackground(isPressed = true, isFeedback = item.key == "feedback")
+            animate().scaleX(0.92f).scaleY(0.92f).setDuration(120L).start()
+        }
+        statusTextView.text = "'${item.label.replace("\n", " ")}' 실행합니다!"
+
+        mainHandler.postDelayed({
+            if (!isRunning) return@postDelayed
+            isListeningActive = false
+            isQuickCommandTriggered = false
+            waveformView.reset()
+            expandedPanel.visibility = View.GONE
+            badgeContainer.visibility = View.VISIBLE
+            resetQuickChipStyles()
+
+            if (item.prompt == "__FEEDBACK__") {
+                ModuGoStateManager.resetToIdle()
+                updateBadgeAppearance()
+                openMainActivity()
+                mainHandler.postDelayed({
+                    if (isRunning) startPassiveWakeListening()
+                }, 1800L)
+            } else {
+                val route = IntentRouter.refineAndClassify(item.prompt)
+                lastRouteOperator = route.operator
+                lastRefinedText = route.refinedText
+
+                val guideMessage = when {
+                    route.isPhoneCall ->
+                        "${route.operatorName}로 전화를 겁니다. 연결되면 ${route.refinedText} 라고 말씀하세요."
+                    route.isSms ->
+                        "${route.operatorName} 문자 화면을 엽니다. 내용을 확인하고 보내기를 눌러주세요."
+                    item.key == "ktx" ->
+                        "에이닷올을 열고 기차 예매 메뉴로 이동합니다."
+                    else -> null
+                }
+
+                val runAction = {
+                    if (isRunning) {
+                        IntentRouter.executeRoute(this@VoiceWakeOverlayService, route)
+                        lastRouteOperator = ModuGoStateManager.targetOperator.toString()
+                        updateBadgeAppearance()
+
+                        val isAccEnabled = ModuGoSendAccessibilityService.instance != null
+                        if (!route.isPhoneCall && !route.isSms && isAccEnabled) {
+                            val actualOp = ModuGoStateManager.targetOperator.toString()
+                            val targetPkg = IntentRouter.getTargetPackage(actualOp)
+                            val roomTitle = if (actualOp == "KAKAO") KAKAO_TOKTOK_ROOM_TITLE else null
+                            val menuKeywords = if (actualOp == "SKT" && item.key == "ktx") {
+                                ADOT_TRAIN_MENU_KEYWORDS
+                            } else {
+                                null
+                            }
+                            mainHandler.postDelayed({
+                                if (!isRunning) return@postDelayed
+                                ModuGoSendAccessibilityService.instance?.injectTextAndSend(
+                                    targetPkg = targetPkg,
+                                    text = route.refinedText,
+                                    autoSend = true,
+                                    targetChatRoomTitle = roomTitle,
+                                    targetMenuKeywords = menuKeywords
+                                )
+                            }, 1200L)
+                        }
+
+                        mainHandler.postDelayed({
+                            if (isRunning) startPassiveWakeListening()
+                        }, 1800L)
+                    }
+                }
+
+                if (guideMessage != null) {
+                    speak(guideMessage) { runAction() }
+                } else {
+                    runAction()
+                }
+            }
+        }, 350L)
+    }
+
+    /** 음성 인식 텍스트가 8개 퀵 버튼 키워드 중 하나에 매칭되면 해당 버튼을 반환합니다. */
+    private fun matchQuickChip(spoken: String): QuickChipItem? {
+        val trimmed = spoken.trim()
+        if (trimmed.isEmpty()) return null
+        return quickChipItems.firstOrNull { trimmed.contains(it.keywords) }
+    }
+
     /** 현재 [AgentState] 및 키보드 가시성([ModuGoStateManager.isImeVisible])에 따라 배지 UI/위치를 갱신합니다. */
     private fun updateBadgeAppearance() {
+        if (!isRunning) return
         val state = ModuGoStateManager.currentState
         val isDelegated = state == AgentState.DELEGATED_TO_TARGET_AI
         val shouldMoveTop = ModuGoStateManager.isImeVisible || isDelegated
@@ -361,7 +673,6 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
             cornerRadius = 60f
         }
 
-        // 키보드가 올라오거나 외부 AI 앱 대화 중에는 입력란을 가리지 않도록 우측 상단으로 이동
         badgeParams.gravity = if (shouldMoveTop) {
             Gravity.TOP or Gravity.END
         } else {
@@ -383,15 +694,15 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
 
     /** 백그라운드에서 호출어를 감지하는 패시브 대기 루프를 시작합니다. */
     private fun startPassiveWakeListening() {
-        if (isListeningActive) return
+        if (!isRunning || isListeningActive) return
         val mySession = ++activeSessionId
         destroyRecognizer()
         logDebug("패시브 대기 시작")
 
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this@VoiceWakeOverlayService).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    if (mySession != activeSessionId) return
+                    if (!isRunning || mySession != activeSessionId) return
                     logDebug("마이크 준비됨")
                 }
 
@@ -401,26 +712,30 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                 override fun onEndOfSpeech() {}
 
                 override fun onError(error: Int) {
-                    if (mySession != activeSessionId) return
+                    if (!isRunning || mySession != activeSessionId) return
                     logDebug("패시브 인식 에러 code=$error")
                     if (!isListeningActive) {
-                        mainHandler.postDelayed({ startPassiveWakeListening() }, 2000L)
+                        mainHandler.postDelayed({
+                            if (isRunning) startPassiveWakeListening()
+                        }, 2000L)
                     }
                 }
 
                 override fun onResults(results: Bundle?) {
-                    if (mySession != activeSessionId) return
+                    if (!isRunning || mySession != activeSessionId) return
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val heard = matches?.joinToString(" ") ?: ""
                     if (isWakeWord(heard)) {
                         startActiveCommandListening()
                     } else if (!isListeningActive) {
-                        mainHandler.postDelayed({ startPassiveWakeListening() }, 800L)
+                        mainHandler.postDelayed({
+                            if (isRunning) startPassiveWakeListening()
+                        }, 800L)
                     }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
-                    if (mySession != activeSessionId) return
+                    if (!isRunning || mySession != activeSessionId) return
                     val partial = partialResults
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.joinToString(" ") ?: ""
@@ -445,23 +760,24 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    /**
-     * 호출어 감지 또는 배지 클릭 시 실행되는 액티브 음성 명령 인식 세션입니다.
-     * TTS 안내("네, 말씀하세요.") 종료 후 마이크를 열고 실시간 파형을 갱신합니다.
-     */
+    /** 호출어 감지 또는 배지 클릭 시 실행되는 액티브 음성 명령 인식 세션입니다. */
     private fun startActiveCommandListening() {
+        if (!isRunning) return
         val mySession = ++activeSessionId
         isListeningActive = true
         isFeedbackListening = false
+        isQuickCommandTriggered = false
         ModuGoStateManager.currentState = AgentState.ACTIVE_STT_LISTENING
         updateBadgeAppearance()
 
         badgeContainer.visibility = View.GONE
         expandedPanel.visibility = View.VISIBLE
         waveformView.visibility = View.VISIBLE
+        quickGridContainer.visibility = View.VISIBLE
+        resetQuickChipStyles()
         waveformView.reset()
         engineBadgeText.text = "🎙️ 듣는 중..."
-        statusTextView.text = "네, 말씀하세요!"
+        statusTextView.text = "네, 말씀하세요! (아래 버튼도 가능)"
 
         destroyRecognizer()
 
@@ -472,19 +788,19 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         }
 
         speak("네, 말씀하세요.") {
-            if (mySession != activeSessionId) return@speak
+            if (!isRunning || mySession != activeSessionId) return@speak
 
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this@VoiceWakeOverlayService).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
-                        if (mySession != activeSessionId) return
+                        if (!isRunning || mySession != activeSessionId) return
                         logDebug("액티브 마이크 준비됨")
                     }
 
                     override fun onBeginningOfSpeech() {}
 
                     override fun onRmsChanged(rmsdB: Float) {
-                        if (mySession != activeSessionId) return
+                        if (!isRunning || mySession != activeSessionId) return
                         waveformView.updateAmplitude(rmsdB)
                     }
 
@@ -492,7 +808,7 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                     override fun onEndOfSpeech() {}
 
                     override fun onError(error: Int) {
-                        if (mySession != activeSessionId) return
+                        if (!isRunning || mySession != activeSessionId) return
                         logDebug("액티브 인식 에러 code=$error")
                         isListeningActive = false
                         waveformView.reset()
@@ -500,27 +816,38 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                         badgeContainer.visibility = View.VISIBLE
                         ModuGoStateManager.currentState = AgentState.IDLE_WAKE_LISTENING
                         updateBadgeAppearance()
-                        mainHandler.postDelayed({ startPassiveWakeListening() }, 2000L)
+                        mainHandler.postDelayed({
+                            if (isRunning) startPassiveWakeListening()
+                        }, 2000L)
                     }
 
                     override fun onResults(results: Bundle?) {
-                        if (mySession != activeSessionId) return
+                        if (!isRunning || mySession != activeSessionId) return
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val spoken = matches?.firstOrNull()?.trim().orEmpty()
                         if (spoken.isNotEmpty()) {
-                            handleFinalCommand(spoken)
+                            val matchedChip = if (spoken.length <= 6) matchQuickChip(spoken) else null
+                            if (matchedChip != null) {
+                                triggerQuickChip(matchedChip)
+                            } else {
+                                handleFinalCommand(spoken)
+                            }
                         } else {
                             onError(SpeechRecognizer.ERROR_NO_MATCH)
                         }
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
-                        if (mySession != activeSessionId) return
+                        if (!isRunning || mySession != activeSessionId) return
                         val partial = partialResults
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
                         if (!partial.isNullOrBlank()) {
                             statusTextView.text = partial
+                            val matchedChip = if (partial.trim().length <= 5) matchQuickChip(partial) else null
+                            if (matchedChip != null) {
+                                triggerQuickChip(matchedChip)
+                            }
                         }
                     }
 
@@ -542,8 +869,9 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    /** 부정() 버튼 클릭 시 불편 사항을 음성으로 수집해 [FeedbackStore]에 저장합니다. */
+    /** 부정(👎) 버튼 클릭 시 불편 사항을 음성으로 수집해 [FeedbackStore]에 저장합니다. */
     private fun startVoiceFeedbackListening() {
+        if (!isRunning) return
         val mySession = ++activeSessionId
         isListeningActive = true
         isFeedbackListening = true
@@ -553,6 +881,7 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         badgeContainer.visibility = View.GONE
         expandedPanel.visibility = View.VISIBLE
         waveformView.visibility = View.VISIBLE
+        quickGridContainer.visibility = View.GONE
         waveformView.reset()
         engineBadgeText.text = "💬 불편한 점 말씀하기"
         statusTextView.text = "어떤 점이 불편하셨나요?"
@@ -566,20 +895,20 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         }
 
         speak("어떤 점이 불편하셨나요? 짧게 말씀해 주세요.") {
-            if (mySession != activeSessionId) return@speak
+            if (!isRunning || mySession != activeSessionId) return@speak
 
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this@VoiceWakeOverlayService).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {}
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {
-                        if (mySession == activeSessionId) waveformView.updateAmplitude(rmsdB)
+                        if (isRunning && mySession == activeSessionId) waveformView.updateAmplitude(rmsdB)
                     }
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
 
                     override fun onError(error: Int) {
-                        if (mySession != activeSessionId) return
+                        if (!isRunning || mySession != activeSessionId) return
                         FeedbackStore.recordNegative(
                             context = this@VoiceWakeOverlayService,
                             operator = lastRouteOperator,
@@ -590,7 +919,7 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                     }
 
                     override fun onResults(results: Bundle?) {
-                        if (mySession != activeSessionId) return
+                        if (!isRunning || mySession != activeSessionId) return
                         val comment = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()?.trim().orEmpty()
                         FeedbackStore.recordNegative(
@@ -603,7 +932,7 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
-                        if (mySession != activeSessionId) return
+                        if (!isRunning || mySession != activeSessionId) return
                         val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                         if (!partial.isNullOrBlank()) statusTextView.text = partial
                     }
@@ -621,6 +950,7 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun finishFeedbackSession(message: String) {
+        if (!isRunning) return
         isListeningActive = false
         isFeedbackListening = false
         waveformView.reset()
@@ -628,23 +958,25 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         badgeContainer.visibility = View.VISIBLE
         ModuGoStateManager.resetToIdle()
         updateBadgeAppearance()
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-        mainHandler.postDelayed({ startPassiveWakeListening() }, 1500L)
+        Toast.makeText(this@VoiceWakeOverlayService, message, Toast.LENGTH_SHORT).show()
+        mainHandler.postDelayed({
+            if (isRunning) startPassiveWakeListening()
+        }, 1500L)
     }
 
-    /**
-     * 최종 STT 발화를 [NanoRefineActivity]로 보내 정제한 뒤,
-     * TTS 안내 → [IntentRouter.executeRoute] 실행 → (접근성 ON 시) 자동 입력/전송까지 연결합니다.
-     */
+    /** 최종 STT 발화를 정제하고 라우팅 및 자동 입력/전송까지 연결합니다. */
     private fun handleFinalCommand(rawSpeech: String) {
+        if (!isRunning) return
         waveformView.reset()
         waveformView.visibility = View.GONE
+        quickGridContainer.visibility = View.GONE
         statusTextView.text = "말씀을 정리하고 있어요..."
         engineBadgeText.text = "🤖 문장 정리 중..."
 
         ModuGoStateManager.onNanoRefineCompleted = { speech, refinedText, usedNano ->
             mainHandler.post {
                 ModuGoStateManager.onNanoRefineCompleted = null
+                if (!isRunning) return@post
 
                 engineBadgeText.text = if (usedNano) {
                     "✨ Gemini Nano (온디바이스 LLM) 적용됨"
@@ -660,12 +992,15 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                 lastRefinedText = routeResult.refinedText
                 statusTextView.text = "[${routeResult.operatorName} 연결]\n${routeResult.refinedText}"
 
+                val isTrainRequest = speech.contains(Regex("KTX|ktx|기차|코레일"))
                 val isAccEnabled = ModuGoSendAccessibilityService.instance != null
                 val guideMessage = when {
                     routeResult.isPhoneCall ->
                         "${routeResult.operatorName}에 전화를 겁니다. 연결되면 ${routeResult.refinedText} 라고 말씀하세요."
                     routeResult.isSms ->
                         "${routeResult.operatorName} 문자 화면을 엽니다. 내용을 확인하고 보내기를 눌러주세요."
+                    isTrainRequest && isAccEnabled ->
+                        "${routeResult.operatorName}를 열고 기차 예매 메뉴로 이동해 ${routeResult.refinedText} 라고 전송해 드릴게요."
                     isAccEnabled ->
                         "${routeResult.operatorName}를 열고 ${routeResult.refinedText} 라고 바로 전송해 드릴게요."
                     else ->
@@ -673,29 +1008,39 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
                 }
 
                 speak(guideMessage) {
+                    if (!isRunning) return@speak
                     expandedPanel.visibility = View.GONE
                     badgeContainer.visibility = View.VISIBLE
                     isListeningActive = false
 
                     IntentRouter.executeRoute(this@VoiceWakeOverlayService, routeResult)
-                    // 에이닷올 미설치 폴백(KAKAO)까지 반영된 실제 targetOperator 저장
                     lastRouteOperator = ModuGoStateManager.targetOperator.toString()
                     updateBadgeAppearance()
 
-                    // 전화/문자가 아니고 접근성 서비스가 켜져 있다면 1.2초 뒤 자동 입력 + 전송 시도
-                    // (꺼져 있으면 입력란 포커스 시 ModuGoImeService / 클립보드 버튼으로 폴백)
                     if (!routeResult.isPhoneCall && !routeResult.isSms && isAccEnabled) {
-                        val targetPkg = IntentRouter.getTargetPackage(ModuGoStateManager.targetOperator.toString())
+                        val actualOp = ModuGoStateManager.targetOperator.toString()
+                        val targetPkg = IntentRouter.getTargetPackage(actualOp)
+                        val roomTitle = if (actualOp == "KAKAO") KAKAO_TOKTOK_ROOM_TITLE else null
+                        val menuKeywords = if (actualOp == "SKT" && isTrainRequest) {
+                            ADOT_TRAIN_MENU_KEYWORDS
+                        } else {
+                            null
+                        }
                         mainHandler.postDelayed({
+                            if (!isRunning) return@postDelayed
                             ModuGoSendAccessibilityService.instance?.injectTextAndSend(
                                 targetPkg = targetPkg,
                                 text = routeResult.refinedText,
-                                autoSend = true
+                                autoSend = true,
+                                targetChatRoomTitle = roomTitle,
+                                targetMenuKeywords = menuKeywords
                             )
                         }, 1200L)
                     }
 
-                    mainHandler.postDelayed({ startPassiveWakeListening() }, 2000L)
+                    mainHandler.postDelayed({
+                        if (isRunning) startPassiveWakeListening()
+                    }, 2000L)
                 }
             }
         }
@@ -711,6 +1056,7 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         activeSessionId++
         isListeningActive = false
         isFeedbackListening = false
+        isQuickCommandTriggered = false
         waveformView.reset()
         expandedPanel.visibility = View.GONE
         badgeContainer.visibility = View.VISIBLE
@@ -720,9 +1066,19 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun speak(message: String, onDone: (() -> Unit)? = null) {
+        if (!isRunning) {
+            onTtsDoneAction = null
+            return
+        }
         onTtsDoneAction = onDone
+        val currentTts = tts
+        if (currentTts == null) {
+            onTtsDoneAction?.invoke()
+            onTtsDoneAction = null
+            return
+        }
         val utteranceId = "modugo_${System.currentTimeMillis()}"
-        val res = tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val res = currentTts.speak(message, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         if (res != TextToSpeech.SUCCESS) {
             onTtsDoneAction?.invoke()
             onTtsDoneAction = null
@@ -738,19 +1094,56 @@ class VoiceWakeOverlayService : Service(), TextToSpeech.OnInitListener {
         speechRecognizer = null
     }
 
-    override fun onDestroy() {
+    /** 서비스의 모든 핸들러·리소스·오버레이를 안전하게 정리하고 종료 콜백을 호출합니다. */
+    private fun performFullShutdown() {
+        if (!isRunning && currentInstance == null) {
+            onShutdownComplete?.invoke()
+            onShutdownComplete = null
+            return
+        }
+
+        isRunning = false
+        isListeningActive = false
+        isFeedbackListening = false
+        isQuickCommandTriggered = false
         activeSessionId++
+        onTtsDoneAction = null
+        mainHandler.removeCallbacksAndMessages(null)
+
+        onRunningStateChanged?.invoke(false)
+
         ModuGoStateManager.onRequestVoiceIntervention = null
         ModuGoStateManager.onImeVisibilityChanged = null
         ModuGoStateManager.onNanoRefineCompleted = null
+
         destroyRecognizer()
-        tts?.stop()
-        tts?.shutdown()
+        try {
+            tts?.stop()
+            tts?.shutdown()
+        } catch (_: Exception) {
+        }
+        tts = null
+
         try {
             windowManager.removeView(badgeContainer)
+        } catch (_: Exception) {
+        }
+        try {
             windowManager.removeView(expandedPanel)
         } catch (_: Exception) {
         }
+
+        currentInstance = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+
+        val callback = onShutdownComplete
+        onShutdownComplete = null
+        callback?.invoke()
+    }
+
+    override fun onDestroy() {
+        performFullShutdown()
         super.onDestroy()
     }
 }
@@ -771,7 +1164,6 @@ class VoiceWaveformView(context: Context) : View(context) {
     }
     private val rect = RectF()
 
-    /** [RecognitionListener.onRmsChanged]에서 받은 데시벨 값을 정규화하여 목표 막대 높이를 갱신합니다. */
     fun updateAmplitude(rmsdB: Float) {
         val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
         phase += 0.65f
@@ -784,7 +1176,6 @@ class VoiceWaveformView(context: Context) : View(context) {
         postInvalidate()
     }
 
-    /** 모든 막대를 최소 대기 높이(0.15f)로 초기화합니다. */
     fun reset() {
         for (i in 0 until barCount) {
             targetHeights[i] = 0.15f

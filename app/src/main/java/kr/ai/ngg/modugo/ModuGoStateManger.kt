@@ -1,7 +1,6 @@
 /**
  * 모두고 (ModuGo) - Global Agent State Machine & Cross-Component Event Bus
  *
- * [주의] 파일명은 `ModuGoStateManger.kt`이나, 실제 선언된 싱글톤 객체명은 `ModuGoStateManager`입니다.
  * Activity, Foreground Service, IME, AccessibilityService 간의 상태 동기화 및
  * 비동기 콜백 전달을 담당합니다.
  */
@@ -58,7 +57,7 @@ object ModuGoStateManager {
     var onNanoRefineCompleted: ((rawSpeech: String, refinedText: String, usedNano: Boolean) -> Unit)? = null
 
     /** IME 키보드의 표시/숨김 상태가 바뀔 때 오버레이 배지 위치 조정을 위해 호출 */
-    var onImeVisibilityChanged: ((isVisible: Boolean) -> Unit)? = null
+    var onImeVisibilityChanged: (() -> Unit)? = null
 
     /** 웹 기반 AI 서비스(KT 이음큐브 등) 연동 시 자동 입력을 허용할 주요 브라우저 패키지 목록 */
     private val ALLOWED_BROWSERS = setOf(

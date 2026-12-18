@@ -80,9 +80,10 @@ object IntentRouter {
      *
      * [분류 우선순위]
      * 1. SKT 에이닷올 (앱): 공공 증명서 발급 (등본/초본/가족관계 등)
-     * 2. SKT 에이닷올 (전화/문자/앱): 전화 대행, 병원, 상담 등
-     * 3. 카카오 톡톡박사 (앱): KTX 예매·결제, 식당/공공시설 예약, 한글(HWP) 문서 편집
-     * 4. KT 이음큐브 (웹): 부동산(직방), 금융(딥서치), 쇼핑(무신사), 수학(콴다) 및 기본값(Fallback)
+     * 2. SKT 에이닷올 (앱): KTX/기차 예매·결제 (명시적으로 '전화'를 말하면 전화로 분기)
+     * 3. SKT 에이닷올 (전화/문자/앱): 전화 대행, 병원, 상담 등
+     * 4. 카카오 톡톡박사 (앱): 식당/공공시설 예약, 한글(HWP) 문서 편집
+     * 5. KT 이음큐브 (웹): 부동산(직방), 금융(딥서치), 쇼핑(무신사), 수학(콴다) 및 기본값(Fallback)
      *
      * @param rawSpeech 음성 인식(STT)으로 수집된 원문
      * @return 분류된 [RouteResult]
@@ -116,7 +117,19 @@ object IntentRouter {
                 )
             }
 
-            // [2] SKT 에이닷올: 전화 대신 걸기(SKT), 식당 전화 대행, 병원 예약
+            // [2] SKT 에이닷올 (앱): KTX / 기차 예매·결제 ("기차 예매 (BETA)" 메뉴 진입)
+            rawSpeech.contains(Regex("KTX|ktx|기차|코레일")) -> {
+                RouteResult(
+                    operator = "SKT",
+                    operatorName = "SKT 에이닷올",
+                    refinedText = cleaned,
+                    isPhoneCall = wantsCall,
+                    isSms = wantsSms,
+                    phoneNumber = "15321000"
+                )
+            }
+
+            // [3] SKT 에이닷올: 전화 대신 걸기(SKT), 식당 전화 대행, 병원 예약
             wantsCall || rawSpeech.contains(Regex("병원|전화\\s*예약")) -> {
                 val useCall = !wantsScreen && !wantsSms &&
                         rawSpeech.contains(Regex("전화|대신\\s*걸|전화\\s*대행|통화|병원|상담|고객센터"))
@@ -130,9 +143,9 @@ object IntentRouter {
                 )
             }
 
-            // [3] 카카오 톡톡박사: KTX 예매·결제, 식당 예약 화면 연동, 공공시설 예약, 한글(HWP) 문서 편집
+            // [4] 카카오 톡톡박사: 식당 예약 화면 연동, 공공시설 예약, 한글(HWP) 문서 편집
             rawSpeech.contains(
-                Regex("KTX|ktx|기차|코레일|표|예매|결제|알림|카톡|공공시설|도서관|체육관|한글|HWP|hwp|문서\\s*편집|식당\\s*예약")
+                Regex("표|예매|결제|알림|카톡|공공시설|도서관|체육관|한글|HWP|hwp|문서\\s*편집|식당\\s*예약")
             ) -> {
                 RouteResult(
                     operator = "KAKAO",
@@ -143,7 +156,7 @@ object IntentRouter {
                 )
             }
 
-            // [4] KT 이음큐브: 부동산(직방), 금융(딥서치), 의류/쇼핑(무신사), 수학 문제(콴다)
+            // [5] KT 이음큐브: 부동산(직방), 금융(딥서치), 의류/쇼핑(무신사), 수학 문제(콴다)
             rawSpeech.contains(
                 Regex("부동산|매물|아파트|전세|월세|직방|금융|주식|투자|금리|딥서치|의류|옷|쇼핑|무신사|수학|문제\\s*풀이|콴다")
             ) -> {
@@ -181,12 +194,17 @@ object IntentRouter {
      * @param result [refineAndClassify]에서 산출된 라우팅 결과
      */
     fun executeRoute(context: Context, result: RouteResult) {
-        // 1) 전화 채널 우선 연결
+        // 1) 전화 채널 우선 연결 (토스트 안내 멘트 포함)
         if (result.isPhoneCall && !result.phoneNumber.isNullOrEmpty()) {
             val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${result.phoneNumber}")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
+                Toast.makeText(
+                    context,
+                    "${result.operatorName}(${result.phoneNumber})로 전화를 겁니다.",
+                    Toast.LENGTH_LONG
+                ).show()
                 context.startActivity(callIntent)
                 ModuGoStateManager.currentState = AgentState.DELEGATED_TO_TARGET_AI
             } catch (_: Exception) {
@@ -202,6 +220,11 @@ object IntentRouter {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
+                Toast.makeText(
+                    context,
+                    "${result.operatorName} 문자 화면을 엽니다.",
+                    Toast.LENGTH_SHORT
+                ).show()
                 context.startActivity(smsIntent)
                 ModuGoStateManager.currentState = AgentState.DELEGATED_TO_TARGET_AI
             } catch (_: Exception) {

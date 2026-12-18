@@ -1,14 +1,10 @@
 /**
- * 모두고 (ModuGo) - Senior-Friendly Custom Keyboard & Auto-Injection IME Service
+ * 모두고 (ModuGo) - Accessible Custom IME Service
  *
- * 고령층 및 시각장애인을 위한 큰 글씨/단순 버튼 가상 키보드 서비스입니다.
- * 접근성 서비스가 비활성화된 환경에서도 입력창 포커스 시 대기 중인 프롬프트를
- * [InputMethodService.getCurrentInputConnection]을 통해 자동 주입하는 핵심 폴백 엔진 역할을 합니다.
- *
- * [UI 구성]
- * - 상단 1: 말로 입력하기 (음성 도우미 재호출)
- * - 상단 2: 방금 말한 내용 바로 넣기 (대기 텍스트 / 클립보드 수동 주입)
- * - 하단 행: 지우기 / 자판 변경(타 IME 전환) / 전송
+ * 고령층 및 시각장애인이 타사 AI 앱의 입력창에 문장을 쉽게 넣고 전송할 수 있도록 돕는 가상 키보드입니다.
+ * - `MainActivity` 6단계 진입 시 저장해 둔 이전 기본 키보드로 복구하는 `restorePreviousInputMethod()`를 제공합니다.
+ * - `VoiceWakeOverlayService`에서 저장해 둔 `ModuGoStateManager.pendingPromptText`를 자동 주입하거나
+ *   큰 글씨 버튼(`말로 입력하기`, `바로 넣기`, `지우기`, `자판 변경`, `전송`)을 제공합니다.
  */
 package kr.ai.ngg.modugo
 
@@ -41,12 +37,10 @@ class ModuGoImeService : InputMethodService() {
 
     companion object {
         private const val TAG = "ModuGoIME"
-
-        /** 외부 컴포넌트에서 IME 서비스 참조용 전역 인스턴스 */
         var instance: ModuGoImeService? = null
 
         /**
-         * VoiceWakeOverlayService 등 외부에서 STT 결과를 넘길 때 호출합니다.
+         * VoiceWakeOverlayService 등 외부에서 STT 결과를 넘길 때 호출.
          * 접근성 ON/OFF와 무관하게 대기 상태 저장 + 클립보드 백업을 동시에 수행합니다.
          */
         fun preparePendingAndClipboard(context: Context, text: String) {
@@ -75,9 +69,36 @@ class ModuGoImeService : InputMethodService() {
     override fun onDestroy() {
         Log.e(TAG, "onDestroy called")
         ModuGoStateManager.isImeVisible = false
-        ModuGoStateManager.onImeVisibilityChanged?.invoke(false)
-        instance = null
+        ModuGoStateManager.onImeVisibilityChanged?.invoke()
+        if (instance === this) {
+            instance = null
+        }
+        handler.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    /**
+     * 설정 도우미에서 저장해 둔 이전 기본 키보드(IME)로 전환합니다.
+     * 저장된 값이 없거나 전환에 실패하면 `false`를 반환합니다.
+     */
+    fun restorePreviousInputMethod(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+        val previousImeId = prefs.getString(MainActivity.KEY_PREVIOUS_IME_ID, null)
+            ?.takeIf { it.isNotBlank() && !it.startsWith("$packageName/") }
+            ?: return false
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                switchInputMethod(previousImeId)
+                Log.e(TAG, "이전 키보드로 원복 완료 -> $previousImeId")
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "이전 키보드 원복 실패: ${e.message}")
+                false
+            }
+        } else {
+            false
+        }
     }
 
     override fun onCreateInputView(): View {
@@ -91,7 +112,7 @@ class ModuGoImeService : InputMethodService() {
             setBackgroundColor(Color.parseColor("#222222"))
             setPadding(horizontalPad, topPad, horizontalPad, baseBottomPad)
 
-            // 시스템 네비게이션 바(키보드 변경/숨김 아이콘 줄) 높이를 동적으로 반영해 오터치 방지
+            // 시스템 네비게이션 바(키보드 변경/숨김 아이콘 줄) 높이를 동적으로 반영
             setOnApplyWindowInsetsListener { view, insets ->
                 val navBarBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     insets.getInsets(WindowInsets.Type.navigationBars()).bottom
@@ -172,11 +193,16 @@ class ModuGoImeService : InputMethodService() {
             })
 
             row.addView(createActionKey("🌐 자판 변경", "#424242") {
+                // 1순위: 설정 도우미에서 저장해 둔 이전 키보드로 복구
+                if (restorePreviousInputMethod(this@ModuGoImeService)) {
+                    return@createActionKey
+                }
+
+                // 2순위: 저장된 값이 없으면 다른 활성 키보드로 전환 또는 피커 표시
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
                 val enabledList = imm.enabledInputMethodList
                 Log.e(TAG, "자판 변경 실행! enabledIMEs=${enabledList.map { it.packageName }}")
 
-                // TTS/음성 입력기를 제외한 일반 키보드를 우선 탐색하여 전환
                 val otherIme = enabledList.firstOrNull { imeInfo ->
                     imeInfo.packageName != packageName &&
                             !imeInfo.packageName.contains("tts", ignoreCase = true) &&
@@ -201,7 +227,6 @@ class ModuGoImeService : InputMethodService() {
         }
     }
 
-    /** 터치 피드백(alpha 0.7)이 적용된 하단 제어 키 버튼 생성 */
     private fun createActionKey(
         label: String,
         colorHex: String,
@@ -253,20 +278,17 @@ class ModuGoImeService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         ModuGoStateManager.isImeVisible = true
-        ModuGoStateManager.onImeVisibilityChanged?.invoke(true)
+        ModuGoStateManager.onImeVisibilityChanged?.invoke()
         tryInjectPendingPrompt()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         ModuGoStateManager.isImeVisible = false
-        ModuGoStateManager.onImeVisibilityChanged?.invoke(false)
+        ModuGoStateManager.onImeVisibilityChanged?.invoke()
     }
 
-    /**
-     * 접근성이 꺼져 있어도 사용자가 타깃 입력란을 포커스하면 대기 문장을 자동 주입합니다.
-     * 상태, 유효 시간(30초), 타깃 패키지를 3중 검증하고 실패 시 최대 5회 재시도합니다.
-     */
+    // 접근성이 꺼져 있어도 사용자가 입력란을 포커스하면 자동 주입
     fun tryInjectPendingPrompt(attempt: Int = 0, onComplete: (() -> Unit)? = null) {
         if (ModuGoStateManager.currentState != AgentState.ROUTING_AND_INJECTING) {
             onComplete?.invoke()
@@ -306,7 +328,7 @@ class ModuGoImeService : InputMethodService() {
                     isInjectingInProgress = false
                     onComplete?.invoke()
 
-                    // 주입 안정화 후 600ms 뒤 자동 전송 시도
+                    // 접근성 서비스가 켜져 있으면 600ms 뒤 자동 전송 시도
                     handler.postDelayed({
                         submitCurrentInput()
                     }, 600L)
@@ -323,7 +345,7 @@ class ModuGoImeService : InputMethodService() {
         }, 250L)
     }
 
-    /** 수동 붙여넣기 버튼 클릭 시 대기 텍스트(우선) 또는 클립보드 내용을 즉시 주입합니다. */
+    // 수동 버튼 클릭 시 대기 텍스트 또는 클립보드 내용 즉시 주입
     private fun forcePasteFromPendingOrClipboard() {
         val ic = currentInputConnection ?: return
         val pending = ModuGoStateManager.pendingPromptText
@@ -346,11 +368,6 @@ class ModuGoImeService : InputMethodService() {
         }
     }
 
-    /**
-     * 현재 입력창의 특성에 맞게 전송을 수행합니다.
-     * 1. 멀티라인 채팅 앱 (`IME_ACTION_NONE && MULTI_LINE`): 접근성 전송 버튼 클릭 위임 (OFF 시 수동 안내)
-     * 2. 일반 입력창: 지정된 EditorAction → SEND → GO → SEARCH → ENTER 키 이벤트 순 폴백
-     */
     private fun submitCurrentInput() {
         val ic = currentInputConnection ?: return
         val ei = currentInputEditorInfo
