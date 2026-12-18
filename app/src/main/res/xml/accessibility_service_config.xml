@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    ModuGoSendAccessibilityService 설정 메타데이터
+    - canRetrieveWindowContent : 채팅 입력창 및 전송 버튼 노드 탐색 허용
+    - canPerformGestures       : ACTION_CLICK이 차단된 앱의 좌표 기반 터치 제스처 허용
+    - flagRetrieveInteractiveWindows : 키보드(IME), 팝업 등 활성 윈도우 계층 접근 허용
+    - isAccessibilityTool="true" : 장애인/고령층 보조 목적의 접근성 도구임을 시스템에 명시
+    - 참고: 실제 서비스 구현에서는 onAccessibilityEvent()를 비워두어 상시 수집을 하지 않습니다.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackSpoken|feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_service_description"
+    android:isAccessibilityTool="true"
+    android:notificationTimeout="100" />

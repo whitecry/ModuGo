@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    모두고 (ModuGo) - Android Application Manifest
+
+    [주요 컴포넌트 구조]
+    - MainActivity                  : 초기 설정(필수 5단계 + 선택 1단계) 및 빠른 실행 대시보드
+    - NanoRefineActivity            : Gemini Nano 포그라운드 추론 전용 투명 브릿지 액티비티
+    - VoiceWakeOverlayService       : 백그라운드 호출어 감지, STT/TTS 및 플로팅 오버레이 서비스
+    - ModuGoImeService              : 큰 글씨 가상 키보드 및 텍스트 자동 주입 엔진 (IME)
+    - ModuGoSendAccessibilityService: 1회성 능동 전송 버튼 클릭 및 입력란 포커스 보조 서비스
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 태블릿 등 전화 기능이 없는 기기에서도 설치를 허용하도록 선택적 하드웨어로 선언 -->
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+
+    <!-- 핵심 런타임 및 시스템 권한 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />                       <!-- 음성 호출어 감지 및 STT -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />                 <!-- 백그라운드 상시 실행 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />      <!-- Android 14+ 마이크 포그라운드 서비스 필수 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />                <!-- 타 앱 위 플로팅 배지/파형 오버레이 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" /> <!-- 도즈 모드 백그라운드 종료 방지 -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />                         <!-- 전화 대행 채널 직접 발신 -->
+    <uses-permission android:name="android.permission.INTERNET" />                           <!-- 피드백 일괄 전송 및 웹 연동 -->
+
+    <!-- Android 11(API 30)+ 패키지 가시성 제한 대응: 설치 여부 조회 및 실행 대상 앱 명시 -->
+    <queries>
+        <package android:name="com.kakao.talk" />
+        <package android:name="com.skt.nugu.apollo" />
+    </queries>
+
+    <application
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AppCompat.Light.NoActionBar"
+        tools:targetApi="31">
+
+        <!-- 앱 진입점: 권한 설정 도우미 및 빠른 실행 메뉴 -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            Gemini Nano 포그라운드 추론 전용 투명 액티비티
+            - ML Kit GenAI Prompt API의 포그라운드 제약에 대응하기 위해 투명 테마로 잠깐 실행 후 종료
+            - excludeFromRecents="true": 최근 앱 목록에 노출되지 않도록 숨김
+            - launchMode="singleInstance": 기존 작업 스택에 영향을 주지 않고 독립 실행
+        -->
+        <activity
+            android:name=".NanoRefineActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance" />
+
+        <!-- 백그라운드 음성 감지 및 플로팅 오버레이 서비스 (마이크 타입) -->
+        <service
+            android:name=".VoiceWakeOverlayService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- 텍스트 자동 주입 및 시니어 친화 큰 글씨 가상 키보드 서비스 (IME) -->
+        <service
+            android:name=".ModuGoImeService"
+            android:label="모두고 쉬운 키보드"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+
+        <!-- 입력 내용 자동 전송 도우미 (접근성 서비스, 사용자 선택 사항) -->
+        <service
+            android:name=".ModuGoSendAccessibilityService"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+    </application>
+
+</manifest>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    ModuGoImeService (모두고 쉬운 키보드) 입력기 메타데이터
+    - supportsSwitchingToNextInputMethod="true": 시스템의 입력기 전환 버튼(지구본 등)을 통한 타 키보드 전환 지원
+-->
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:supportsSwitchingToNextInputMethod="true">
+</input-method>

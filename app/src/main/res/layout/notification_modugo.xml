@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    VoiceWakeOverlayService 포그라운드 알림용 커스텀 RemoteViews 레이아웃
+    - 고령층·저시력자를 고려하여 시스템 기본 알림보다 큰 폰트(22sp/18sp)와 높은 명암비를 사용합니다.
+    - TODO(Contributor): 기기 다크 모드 환경에서의 가독성을 위해 colors.xml(values-night) 리소스 분리를 권장합니다.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/tvNotiTitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="모두고 도우미 실행 중"
+        android:textColor="#000000"
+        android:textSize="22sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvNotiDesc"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="언제든 '모두야 가자'라고 말씀하세요."
+        android:textColor="#333333"
+        android:textSize="18sp" />
+</LinearLayout>
