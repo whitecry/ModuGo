@@ -20,17 +20,27 @@
 
 ---
 
-## 🌟 프로젝트 비전 (Project Vision)
+## 🌟 모두의 비전
 
 <p align="center">
-  <img src="docs/modugo_vision.jpg" width="100%" alt="모두고(ModuGo) 프로젝트 비전" />
+  <img src="docs/modugo_vision.jpg" width="100%" alt="모두고(ModuGo) 모두의 비전" />
 </p>
 
 누구나 소외 없이, 말 한마디로 모든 AI 서비스를 자연스럽게 누리는 포용적인 AI 동반자 생태계를 지향합니다.
 
 ---
 
-## ⚠️ 프로젝트 제약 및 한시적 유효 범위 (Architecture & Constraints)
+## 🚄 사용 예: KTX 예매
+
+<p align="center">
+  <img src="docs/usecase1.jpg" width="100%" alt="모두고(ModuGo) 초기 설정부터 KTX 예매까지 실행 과정" />
+</p>
+
+초기 설정부터 빠른 실행 메뉴, `'모두야 가자!'` 음성 호출 인식, KTX 라우팅 실행, AI 기차 예매 대화창 연동까지의 실제 동작 흐름입니다.
+
+---
+
+## ⚠️ 모두의 시한부
 
 <p align="center">
   <img src="docs/modugo_arch.jpg" width="100%" alt="모두고(ModuGo) 시스템 핵심 구조 및 아키텍처 제약" />
