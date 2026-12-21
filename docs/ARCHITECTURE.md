@@ -7,7 +7,7 @@
 ## ⚠️ 모두의 시한부
 
 <p align="center">
-  <img src="docs/modugo_arch.jpg" width="100%" alt="모두고(ModuGo) 시스템 핵심 구조 및 아키텍처 제약" />
+  <img src="modugo_arch.jpg" width="100%" alt="모두고(ModuGo) 시스템 핵심 구조 및 아키텍처 제약" />
 </p>
 
 - **한시적·과도기적 보완 기술:** 정부·공공 주도의 통합 AI Agent(공공 AI 비서 등) 및 공식 음성 API가 정식 출시되기 전까지만 한시적으로 유효한 민간·오픈소스 보완 아키텍처입니다.
